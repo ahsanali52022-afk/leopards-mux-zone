@@ -350,11 +350,6 @@
   }
 
   // ----- link/share -----
-  function buildUrl() {
-    const room = $('joinRoom').value.trim() || roomId;
-    $('joinRoom').value = room;
-    return location.href.split('#')[0] + '#room=' + encodeURIComponent(room) + '&host=' + hostKey;
-  }
   // members ka plain link — kholte hi auto-join (naam likhne ki zaroorat nahi)
   function buildJoinUrl() {
     const room = $('joinRoom').value.trim() || roomId;
@@ -646,7 +641,8 @@
   }
 
   function handleIncomingCall(call) {
-    const isScreen = !!receivingScreen[call.peer];
+    // screen call reliably identify karne ke liye metadata use karo (audio-only member ko screen mat samjho)
+    const isScreen = (call.metadata && call.metadata.screen) || !!receivingScreen[call.peer];
     if (isScreen) {
       call.answer();
       call.on('stream', (s) => { if (s.getVideoTracks().length > 0) attachScreenTile(call.peer, s); });
@@ -722,6 +718,12 @@
         toast('👑 Admin ne aapka mic mute kar diya');
       } else {
         isAdminMuted = false;
+        // mic wapas on — track bhi on aur button update
+        if (myAudioTrack) myAudioTrack.enabled = true;
+        isMicOn = true;
+        $('btnMic').textContent = '🎤 Mic: ON';
+        $('btnMic').className = '';
+        renderMembers();
         toast('👑 Admin ne mic un-mute kar diya');
       }
     } else if (d.type === 'heartbeat') {
@@ -796,7 +798,16 @@
     video.muted = true;
     video.playsInline = true;
     video.id = 'video-me-el';
-    if (myStream) video.srcObject = myStream;
+    if (myStream && myVideoTrack) {
+      video.srcObject = myStream;
+    } else {
+      // camera nahi hai — black tile ki jagah placeholder dikhao
+      video.style.display = 'none';
+      const nv = document.createElement('div');
+      nv.className = 'no-video';
+      nv.textContent = (myName || 'You').charAt(0).toUpperCase() || '🐆';
+      tile.appendChild(nv);
+    }
     const label = document.createElement('div');
     label.className = 'label';
     label.textContent = myName + ' (You)';
@@ -922,7 +933,7 @@
     myAudioTrack.enabled = isMicOn;
     $('btnMic').textContent = isMicOn ? '🎤 Mic: ON' : '🔇 Mic: OFF';
     $('btnMic').className = isMicOn ? '' : 'off';
-    broadcast({ type: 'state', muted: !isMicOn, hand: handRaised });
+    broadcast({ type: 'state', muted: !isMicOn, camOn: isCamOn, hand: handRaised });
     renderMembers();
   }
 
@@ -943,7 +954,7 @@
   function toggleHand() {
     handRaised = !handRaised;
     $('btnHand').textContent = handRaised ? '🙋 Hand: RAISED' : '🙋 Raise Hand';
-    broadcast({ type: 'state', muted: !isMicOn, hand: handRaised });
+    broadcast({ type: 'state', muted: !isMicOn, camOn: isCamOn, hand: handRaised });
     renderMembers();
     toast(handRaised ? 'Hand raised!' : 'Hand lowered');
   }
@@ -994,7 +1005,7 @@
       isMicOn = true;
       $('btnMic').textContent = '🎤 Mic: ON';
       $('btnMic').className = '';
-      broadcast({ type: 'state', muted: false, hand: handRaised });
+      broadcast({ type: 'state', muted: false, camOn: isCamOn, hand: handRaised });
       toast('Mic switch ho gaya');
     } catch (e) {
       toast('Mic switch nahi ho saka');
@@ -1025,7 +1036,7 @@
       // har peer ko batao ke ye screen call hai (echo/double-audio fix)
       Object.keys(connections).forEach((pid) => {
         try { connections[pid].send({ type: 'screen-start' }); } catch(e) {}
-        const call = peer.call(pid, screenStream);
+        const call = peer.call(pid, screenStream, { metadata: { screen: true } });
         screenCalls[pid] = call;
         call.on('close', () => {
           delete screenCalls[pid];
@@ -1118,8 +1129,10 @@
     // popup band hote waqt dobara call ho sakta hai — pehle hi reset karo
     isScreenOn = false;
     clearInterval(screenWinCheckTimer);
-    Object.values(screenCalls).forEach(c => { try { c.close(); } catch(e) {} });
-    screenCalls = {};
+    Object.keys(screenCalls).forEach(k => {
+      try { screenCalls[k].close(); } catch(e) {}
+      delete screenCalls[k];
+    });
     try { broadcast({ type: 'screen-stop' }); } catch(e) {}
     if (screenStream) {
       try { screenStream.getTracks().forEach(t => t.stop()); } catch(e) {}
@@ -1154,13 +1167,6 @@
   function showEndedScreen() {
     $('joinScreen').style.display = 'none';
     $('endedScreen').style.display = 'flex';
-  }
-
-  function copyLink() {
-    const url = buildUrl();
-    navigator.clipboard.writeText(url + '\nLeopards MUX Zone Room — open karein aur apna naam likh kar join karein')
-      .then(() => toast('Room link copied!'))
-      .catch(() => toast(url));
   }
 
   // meeting end hone par link expire — localStorage mein room ko mark kar do
@@ -1205,9 +1211,6 @@
       $('joinName').placeholder = 'Sirf apna name likhein...';
       $('joinHint2').style.display = 'block';
       $('joinName').focus();
-      $('joinName').addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') startMeeting();
-      });
       // original host tabhi hai jab is browser ne room banaya tha
       const stored = localStorage.getItem('lmz-owner-' + room);
       if (hostKey && stored === hostKey) amOriginalHost = true;
